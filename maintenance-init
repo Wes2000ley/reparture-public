@@ -1,0 +1,154 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+export PYTHONDONTWRITEBYTECODE=1
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o mode=0755 tmpfs /run
+mkdir -p /dev/pts /run/udev
+mount -t devpts devpts /dev/pts
+modules=/etc/repart/early-modules
+if [ -f "$modules" ]; then
+    while IFS= read -r module; do
+        if [ -n "$module" ] && ! modprobe "$module"; then
+            echo "repart: required module $module failed to load for $(uname -r). Restore a matching native maintenance image." >&2
+            exec halt -f
+        fi
+    done < "$modules"
+else
+    # Existing lab bundles predate plan-derived module lists.
+    modprobe -a xfs ext4 vfat nls_cp437 nls_iso8859-1 dm_mod
+fi
+if [ -r /etc/repart/openssl.cnf ]; then
+    export OPENSSL_CONF=/etc/repart/openssl.cnf
+fi
+if [ -r /etc/repart/ca-bundle.pem ]; then
+    export SSL_CERT_FILE=/etc/repart/ca-bundle.pem
+fi
+if [ -d /sys/firmware/efi/efivars ]; then
+    [ -f "$modules" ] || modprobe efivarfs
+    mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+fi
+udevd=
+for candidate in /usr/lib/systemd/systemd-udevd /lib/systemd/systemd-udevd /usr/lib/udev/udevd /lib/udev/udevd; do
+    if [ -x "$candidate" ]; then
+        udevd=$candidate
+        break
+    fi
+done
+if [ -z "$udevd" ]; then
+    echo 'repart: native systemd udev daemon is missing from the maintenance image'
+    exec halt -f
+fi
+"$udevd" --daemon
+udevadm trigger --action=add
+if ! udevadm settle --timeout=35; then
+    echo 'repart: initial device-event wait did not complete; checking the approved devices directly' >&2
+fi
+plan=/etc/repart/plan.json
+if [ ! -s "$plan" ]; then
+    echo 'repart: no transaction plan in this maintenance bundle'
+    exec halt -f
+fi
+
+echo "repart: maintenance kernel $(uname -r)"
+while IFS= read -r line; do
+    case "$line" in
+        MemTotal:*|MemAvailable:*) echo "repart: $line" ;;
+    esac
+done < /proc/meminfo
+if ! settings=$(python3 - "$plan" <<'PY'
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/usr/lib/repart")
+from repart import digest, json_bytes, load_plan, require_maintenance_cryptography
+
+plan = load_plan(sys.argv[1])
+if f"repart.maintenance={digest(json_bytes(plan))}" not in Path("/proc/cmdline").read_text().split():
+    sys.exit("repart: maintenance boot and transaction plan do not match")
+try:
+    require_maintenance_cryptography(plan)
+except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+    sys.exit(f"repart: maintenance cryptographic policy check failed: {exc}")
+donor = plan["donor"]
+print(donor["type"], plan["maintenance"]["on_failure"], int(plan["maintenance"]["console"]),
+      donor.get("uuid", donor.get("auth_source_uuid", "-")),
+      int(plan.get("capacity_scratch") is not None))
+PY
+); then
+    echo 'repart: maintenance is held. Restore the approved image bundle before restarting.'
+    while :; do sleep 30; done
+fi
+read -r backend on_failure console donor_device capacity_scratch <<EOF
+$settings
+EOF
+if [ "$donor_device" != "-" ]; then
+    # USB/SCSI may publish a new block device after the first udev settle.
+    donor_node="/dev/disk/by-uuid/$donor_device"
+    donor_wait=15
+    while [ ! -b "$donor_node" ] && [ "$donor_wait" -gt 0 ]; do
+        sleep 1
+        donor_wait=$((donor_wait - 1))
+    done
+    [ -b "$donor_node" ] ||
+        echo "repart: donor or credential device $donor_device has not appeared"
+fi
+if [ ! -f "$modules" ]; then
+    case "$backend" in
+        nfs) modprobe nfsv4 ;;
+        smb) modprobe cifs ;;
+    esac
+fi
+network_required=true
+case "$backend" in local|usb) network_required=false ;; esac
+if [ "$capacity_scratch" = 1 ]; then
+    network_required=true
+fi
+
+reboot_to_candidate() {
+    udevadm control --exit
+    sync
+    exec reboot -f
+}
+
+reboot_to_maintenance() {
+    udevadm control --exit
+    sync
+    exec reboot -f
+}
+
+while :; do
+    network_ready=true
+    if [ "$network_required" = true ] &&
+        ! python3 /usr/lib/repart/repart.py network "$plan"; then
+        network_ready=false
+    fi
+    if [ "$network_ready" = true ]; then
+        if python3 /usr/lib/repart/repart.py resume "$plan"; then
+            if python3 /usr/lib/repart/bootstrap.py candidate "$plan"; then
+                reboot_to_candidate
+            fi
+        else
+            status=$?
+            if [ "$status" -eq 75 ]; then
+                reboot_to_maintenance
+            fi
+        fi
+    fi
+    if [ "$on_failure" = abort ] && python3 /usr/lib/repart/repart.py early-fallback "$plan" &&
+        python3 /usr/lib/repart/bootstrap.py candidate "$plan"; then
+        reboot_to_candidate
+    fi
+    if [ "$console" = 1 ]; then
+        echo 'repart: maintenance is held. Authorized console is available. Exit to retry.'
+        sh -i
+    fi
+    echo 'repart: maintenance stopped. Retrying in 30 seconds.'
+    sleep 30
+done

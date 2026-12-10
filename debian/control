@@ -1,0 +1,19 @@
+Source: reparture
+Section: admin
+Priority: optional
+# This local identity is inherited from the development package and must be
+# replaced by the actual maintainer before publication.
+Maintainer: Reparture Project <root@localhost>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: reparture
+Architecture: amd64
+Depends: ${misc:Depends}, python3 (>= 3.7), python3-yaml, binutils, util-linux, e2fsprogs, xfsprogs, xfsdump, dosfstools, udev, systemd, dracut-core, kmod, cpio, gzip, findutils, coreutils, openssl
+Recommends: efibootmgr, grub-common, grub-pc-bin, ipxe, cryptsetup, gcc, gnu-efi, lvm2, nfs-common, cifs-utils, zstd, sbsigntool, systemd-boot-efi, systemd-ukify
+Suggests: python3-boto3, rclone
+Description: Native Linux storage reconstruction and recovery
+ Reparture plans a donor-backed storage reconstruction, prepares a persistent
+ recovery boot path, verifies and restores selected filesystems, and gates
+ production workloads on admission checks.

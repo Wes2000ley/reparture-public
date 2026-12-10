@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+end_update() {
+    run_directory=/run/repart
+    lock_file=$run_directory/package.lock
+    marker=$run_directory/package-update
+    claims=/var/lib/repart/claims
+
+    if [ -L "$run_directory" ] || { [ -e "$run_directory" ] && [ ! -d "$run_directory" ]; }; then
+        echo 'reparture: unsafe runtime directory; preserving package marker' >&2
+        exit 1
+    fi
+    [ -d "$run_directory" ] || return 0
+    if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
+        return 0
+    fi
+    [ "$(stat -c %u "$run_directory")" = 0 ] || exit 1
+    mode=$(stat -c %a "$run_directory")
+    [ $((0$mode & 022)) -eq 0 ] || exit 1
+    [ -f "$lock_file" ] && [ ! -L "$lock_file" ] || exit 1
+    [ "$(stat -c %u "$lock_file")" = 0 ] || exit 1
+    [ "$(stat -c %a "$lock_file")" = 600 ] || exit 1
+    exec 9>>"$lock_file"
+    /usr/bin/flock --exclusive --nonblock 9 || {
+        echo 'reparture: another storage operation holds the package lock' >&2
+        exit 1
+    }
+    [ -e "$marker" ] || [ -L "$marker" ] || return 0
+    [ -f "$marker" ] && [ ! -L "$marker" ] || {
+        echo 'reparture: unsafe package update marker' >&2
+        exit 1
+    }
+    [ "$(stat -c %u "$marker")" = 0 ] || {
+        echo 'reparture: package update marker is not owned by root' >&2
+        exit 1
+    }
+    [ "$(stat -c %a "$marker")" = 600 ] || exit 1
+    for parent in /var /var/lib /var/lib/repart; do
+        if [ -e "$parent" ] || [ -L "$parent" ]; then
+            [ -d "$parent" ] && [ ! -L "$parent" ] || exit 1
+            [ "$(stat -c %u "$parent")" = 0 ] || exit 1
+            mode=$(stat -c %a "$parent")
+            [ $((0$mode & 022)) -eq 0 ] || exit 1
+        fi
+    done
+    if [ -L "$claims" ] || { [ -e "$claims" ] && [ ! -d "$claims" ]; }; then
+        echo 'reparture: cannot safely inspect active transaction claims' >&2
+        exit 1
+    fi
+    if [ -e "$claims" ]; then
+        [ "$(stat -c %u "$claims")" = 0 ] || exit 1
+        mode=$(stat -c %a "$claims")
+        [ $((0$mode & 022)) -eq 0 ] || exit 1
+        [ -r "$claims" ] && [ -x "$claims" ] || {
+            echo 'reparture: cannot read active transaction claims' >&2
+            exit 1
+        }
+        for claim in "$claims"/* "$claims"/.[!.]* "$claims"/..?*; do
+            if [ -e "$claim" ] || [ -L "$claim" ]; then
+                echo 'reparture: active transaction claims remain; preserving package marker' >&2
+                exit 1
+            fi
+        done
+    fi
+    [ "$(cat "$marker")" = reparture-package-update ] || {
+        echo 'reparture: unexpected package marker; refusing cleanup' >&2
+        exit 1
+    }
+    rm -- "$marker"
+}
+
+case "${1:-}" in
+    remove|purge) end_update ;;
+    upgrade|failed-upgrade|abort-install|abort-upgrade) : ;;
+esac

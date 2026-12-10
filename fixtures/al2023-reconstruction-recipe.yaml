@@ -1,0 +1,25 @@
+version: 1
+target: /dev/disk/by-id/virtio-repart-stock-target
+partitions:
+  - number: 1
+    size: 52207583
+  - number: 128
+    start: 52232159
+    size: 196608
+donor:
+  type: local
+  uuid: 2e604258-138c-4b43-9f2d-98f7d7ffe233
+recovery:
+  source: local
+  uuid: 7E10-22AA
+boot:
+  mode: uefi
+  esp: 128
+  selector:
+    disk: /dev/disk/by-id/virtio-repart-media
+    partition: 1
+production:
+  units:
+    - sshd.service
+    - repart-fixture-admission-probe.service
+retention: retain

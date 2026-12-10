@@ -1,0 +1,33 @@
+#!/bin/sh
+set -eu
+
+[ "$#" -eq 1 ] || exit 0
+reason=$1
+case "$reason" in
+    bound|renew)
+        subnet=${subnet:?DHCP did not supply a subnet mask}
+        address=${ip:?DHCP did not supply an address}
+        routers=${router-}
+        dns_servers=${dns-}
+        ;;
+    BOUND|RENEW|REBIND|REBOOT)
+        subnet=${new_subnet_mask:?DHCP did not supply a subnet mask}
+        address=${new_ip_address:?DHCP did not supply an address}
+        routers=${new_routers-}
+        dns_servers=${new_domain_name_servers-}
+        ;;
+    *)
+        exit 0
+        ;;
+esac
+interface=${interface:?DHCP did not supply an interface}
+cidr=$(python3 -c 'import ipaddress, sys; print(ipaddress.IPv4Network("0.0.0.0/" + sys.argv[1]).prefixlen)' "$subnet")
+ip address replace "$address/$cidr" dev "$interface"
+for gateway in $routers; do
+    ip route replace default via "$gateway" dev "$interface"
+    break
+done
+: > /etc/resolv.conf
+for server in $dns_servers; do
+    printf 'nameserver %s\n' "$server" >> /etc/resolv.conf
+done

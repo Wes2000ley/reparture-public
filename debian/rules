@@ -1,0 +1,21 @@
+#!/usr/bin/make -f
+
+%:
+	dh $@
+
+override_dh_auto_install:
+	install -d debian/reparture/usr/bin
+	install -d debian/reparture/usr/lib/repart
+	install -d debian/reparture/usr/share/reparture
+	install -d debian/reparture/usr/share/doc/reparture
+	install -m 0644 bios_platform.py bootstrap.py donors.py filesystems.py prepare.py \
+		inventory.py lvm.py native_image.py native_payload.py native_repositories.py \
+		partition_table.py production.py recovery_artifacts.py repart.py s3_store.py \
+		selector-efi.c debian/reparture/usr/lib/repart/
+	install -m 0755 build-efi.sh build-net.py dhcp maintenance-init make-image.sh \
+		debian/reparture/usr/lib/repart/
+	install -m 0755 packaging/reparture debian/reparture/usr/bin/reparture
+	install -m 0644 packaging/VERSION debian/reparture/usr/share/reparture/VERSION
+	install -m 0644 README.md debian/reparture/usr/share/doc/reparture/README.md
+	install -m 0644 LICENSE debian/reparture/usr/share/doc/reparture/LICENSE
+	install -m 0755 packaging/package-upgrade-guard debian/reparture/usr/lib/repart/package-upgrade-guard

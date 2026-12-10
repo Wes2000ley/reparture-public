@@ -1,0 +1,53 @@
+#!/bin/bash
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+export PYTHONDONTWRITEBYTECODE=1
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o mode=0755 tmpfs /run
+modprobe virtio_net
+modprobe nfs
+modprobe nfsv4
+mkdir -p /dev/pts /mnt/nfs /run/udev
+mount -t devpts devpts /dev/pts
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --action=add
+udevadm settle --timeout=15
+
+interface=
+for device in /sys/class/net/*; do
+    [[ ${device##*/} == lo ]] && continue
+    interface=${device##*/}
+    break
+done
+[[ -n $interface ]] || { echo 'NFS fixture has no network interface' >&2; exit 1; }
+ip link set "$interface" up
+busybox udhcpc -n -q -t 8 -T 2 -i "$interface" -s /usr/lib/repart/dhcp
+address_line=$(ip -4 -o address show dev "$interface")
+read -r _ _ _ address _ <<< "$address_line"
+address=${address%%/*}
+[[ $address == 10.0.2.15 ]] || {
+    echo "unexpected QEMU DHCP address for $interface" >&2
+    exit 1
+}
+
+version=4.2
+read -ra arguments < /proc/cmdline
+for argument in "${arguments[@]}"; do
+    case $argument in
+        repart.nfsvers=*) version=${argument#*=} ;;
+    esac
+done
+echo "isolated-nfs-test: mount request version=$version"
+mount -t nfs4 -o "rw,vers=$version,proto=tcp,addr=10.0.2.254,port=2049,hard,timeo=20,retrans=2,nodev,nosuid,noexec" \
+    10.0.2.254:/ /mnt/nfs
+printf 'NFSv%s client passed through QEMU user networking\n' "$version" > /mnt/nfs/qemu-smoke
+sync -f /mnt/nfs/qemu-smoke
+read -r result < /mnt/nfs/qemu-smoke
+[[ $result == "NFSv$version client passed through QEMU user networking" ]]
+echo "isolated-nfs-test: GUEST NFSv$version WRITE VERIFIED"
+sync
+busybox poweroff -f

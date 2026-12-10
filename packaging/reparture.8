@@ -1,0 +1,218 @@
+.TH REPARTURE 8 "December 2026" "Reparture 0.1.11" "System Administration"
+.SH NAME
+reparture \- plan and run donor-backed Linux storage reconstruction
+.SH SYNOPSIS
+.B reparture
+.I command
+[\fIarguments\fR]
+.PP
+.B reparture inventory
+[\fB--json\fR]
+.br
+.B reparture plan
+.I recipe.yaml
+[\fIplan.json\fR]
+.br
+.B reparture show-plan
+.I plan.json
+.br
+.B reparture prepare
+.I recipe.yaml output-dir
+[\fIbuild options\fR]
+.br
+.B reparture apply
+.I recipe.yaml
+[\fB--prepared-dir \fIdir\fR]
+[\fB--approve \fIsha256\fR]
+[\fB--reboot\fR]
+[\fIbuild options\fR]
+.br
+.B reparture status
+[\fIplan.json\fR]
+[\fB--human\fR]
+.br
+.B reparture resume
+[\fIplan.json\fR]
+.br
+.B reparture cleanup
+[\fIplan.json\fR]
+\fB--confirm-healthy\fR
+.br
+.B reparture early-fallback|network
+.I plan.json
+.br
+.B reparture bootstrap
+.I action [arguments]
+.br
+.B reparture build-native
+.I plan.json output-dir [options]
+.br
+.B reparture bios-platform observe
+.I device
+.br
+.B reparture build-net|build-efi
+.I options
+.br
+.B reparture make-image
+.I build|bundle options
+.br
+.B reparture lvm
+.I action [arguments]
+.br
+.B reparture version
+.SH DESCRIPTION
+.B reparture
+discovers a Linux host, compiles a declarative storage plan, prepares a recovery
+boot path, backs up the selected filesystems to donor storage, reconstructs the
+approved partition layout, restores the filesystems, and returns the system to
+production after admission checks.
+.PP
+The package supports x86-64 Linux hosts. Maintenance images use a compatible
+installed kernel or matching kernel packages acquired from the host
+distribution's configured native repositories.
+.SH PREPARATION AND APPLICATION
+.B prepare
+creates a new output directory containing a plan, a preparation record and a
+published activation generation. Temporary build staging is removed after
+publication. It prints the activation SHA-256 that must be reviewed and
+supplied for installation. The output directory must not already exist.
+.PP
+.B apply
+uses a private prepared directory under
+.I /var/lib/repart/prepared/
+unless
+.B --prepared-dir
+is supplied. Without
+.B --approve
+it prepares the activation and reports its digest. Supplying the exact digest
+from the prepared generation authorizes the command to install that recovery
+path. The preparation record stores the paths and SHA-256 fingerprints of public
+certificates and HTTPS trust bundles. The approved invocation reuses those
+paths when the files remain available. A replacement must match its recorded
+digest. Private-key paths and contents are not stored.
+Rebooting remains opt-in through
+.BR --reboot .
+.PP
+Before running
+.BR apply ,
+stop package-manager transactions and unattended operating-system updates. Keep
+updates quiesced until the transaction reaches
+.B complete
+after candidate admission. Reparture does not stop every updater; a privileged
+concurrent package update can change a vendor systemd unit after maintenance
+checks it and invalidate admission.
+.PP
+Both commands accept native-image and boot-artifact build options. HTTPS image
+options are
+.BR --ipxe-source ,
+.BR --image-ca ,
+.BR --image-sign-cert ,
+.BR --image-sign-key ,
+.BR --image-intermediates ,
+.BR --tls-ca ,
+.BR --tls-intermediates ,
+.BR --ipxe-efi-key ,
+and
+.BR --ipxe-efi-cert .
+UEFI options are
+.BR --efi-stub ,
+.BR --ukify ,
+.BR --kernel-sign-key ,
+.BR --kernel-sign-cert ,
+.BR --selector-sign-key ,
+and
+.BR --selector-sign-cert .
+The UKI builder is discovered as an executable in the trusted system PATH or at
+.IR /usr/lib/systemd/ukify .
+Pass
+.B --ukify PATH
+to select another executable. The same option is accepted by the lower-level
+.B make-image bundle
+command. A missing builder is reported before the native maintenance image is
+built or the activation is published.
+When kernel signing keys are supplied, an existing signed kernel is preserved;
+an unsigned kernel is signed in private build scratch before embedding. The
+completed UKI is signed with the supplied certificate, and its kernel, initrd,
+and command-line sections are checked against the exact build inputs before
+publication.
+Options depend on the selected maintenance image and boot source. Private keys
+are not persisted by Reparture. HTTPS recovery verifies published object
+lengths and hashes without following redirects. Preparation prints the local
+files and remote URLs required by the approved transaction.
+.PP
+UEFI inventory and firmware boot-entry changes require
+.B efibootmgr
+on the production host before running inventory, plan, or apply for a UEFI
+operation. The RPM and DEB list it as a weak recommendation. Install it
+explicitly when package installation omits weak recommendations. BIOS-only
+operations do not require it.
+.SH TRANSACTION COMMANDS
+.B status
+reports the current journal and verified disk checkpoints. It can select the
+pinned maintenance plan or the sole active transaction when the plan argument
+is omitted.
+.B resume
+continues an interrupted transaction after validating its plan, donor
+generation, and disk state. It can also resolve the pinned or sole active plan
+when the argument is omitted.
+.B cleanup
+releases recovery infrastructure after production health has been confirmed.
+The required
+.B --confirm-healthy
+option records operator confirmation. An omitted plan is resolved from the
+pinned maintenance plan or the sole active transaction.
+.B early-fallback
+records a safe abort before destructive reconstruction and restores the
+approved original boot path.
+.B network
+re-establishes maintenance networking for the selected plan.
+.PP
+.B inventory
+and
+.B plan
+inspect host capabilities and compile a layout without performing destructive
+storage operations. When the output path is omitted,
+.B plan
+uses the recipe name with a
+.B .plan.json
+suffix and refuses to overwrite an existing file. Run administrative and
+transaction commands as root.
+.SH PACKAGE UPDATES
+The Reparture RPM and DEB package hooks refuse to update or remove Reparture
+while a reconstruction claim is active. A process running a transaction also
+holds a shared runtime lock while it operates. If a Reparture package
+installation is interrupted before its completion hook, the runtime update
+marker blocks new transaction commands until the package operation is completed
+or the host is rebooted.
+.SH BACKUP CONFIDENTIALITY
+Reparture does not encrypt archive contents. Donor archives can contain
+production files, credentials, private keys, and audit records. Require
+site-approved protection at rest for donor storage and confidentiality for
+data in transit, then verify those protections at the storage and transport
+layers. Local and USB donor encryption depends on the underlying storage
+configuration. NFS
+.B sec=sys
+provides neither transport encryption nor cryptographic server
+authentication. Archive checksums verify integrity; they do not provide
+confidentiality.
+.SH FILES
+.TP
+.I /usr/lib/repart/
+Shared application and recovery helper files.
+.TP
+.I /var/lib/repart/claims/
+Durable claims protecting disks used by an active transaction.
+.TP
+.I /run/repart/package.lock
+Runtime lock shared by transaction commands and excluded by package updates.
+.TP
+.I /run/repart/package-update
+Marker created while a package update is in progress.
+.SH CONTACT
+The source tree does not record a public maintainer contact. The local package
+maintainer field is a build placeholder and must be replaced by an authorized
+contact before publishing distribution packages.
+.SH SEE ALSO
+.BR dracut (8),
+.BR lsblk (8),
+.BR systemctl (1)

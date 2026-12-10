@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+case "${1:-}" in
+    configure)
+        helper=/usr/lib/repart/package-upgrade-guard
+        if [ -x "$helper" ]; then
+            "$helper" end
+        else
+            echo 'reparture: installed package guard is missing; retaining the package update marker' >&2
+            exit 1
+        fi
+        ;;
+esac

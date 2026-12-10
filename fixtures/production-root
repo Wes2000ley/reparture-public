@@ -1,0 +1,311 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+
+failed() {
+    echo 'fixture: PRODUCTION FAILED'
+    sync
+    busybox poweroff -f
+}
+trap failed EXIT
+if [ ! -e /etc/repart/integrated-boot ]; then
+    mount /dev/disk/by-uuid/d40349d2-0fa1-4a64-985a-f6b31f9778e8 /boot
+fi
+if [ -s /etc/repart/data-uuid ]; then
+    read -r data_uuid < /etc/repart/data-uuid
+    read -r data_mount < /etc/repart/data-mount
+    mount "/dev/disk/by-uuid/$data_uuid" "$data_mount"
+fi
+if [ -s /etc/repart/lvm-vg ]; then
+    echo 'fixture-lvm: starting production-root udev'
+    /usr/lib/systemd/systemd-udevd --daemon
+    udevadm trigger --action=add --subsystem-match=block
+    udevadm settle --timeout=35
+    echo 'fixture-lvm: production-root udev is ready'
+    read -r volume_group < /etc/repart/lvm-vg
+    pv=/dev/disk/by-id/virtio-repart-data-part1
+    echo "fixture-lvm: before activation vg=$volume_group pv=$pv"
+    if [ -b "$pv" ]; then
+        echo "fixture-lvm: PV block device is present"
+    else
+        echo "fixture-lvm: PV block device is missing"
+        ls -l /dev/disk/by-id
+        exit 1
+    fi
+    if [ -c /dev/mapper/control ]; then
+        echo "fixture-lvm: device-mapper control is present"
+    else
+        echo "fixture-lvm: device-mapper control is missing"
+        exit 1
+    fi
+    vgchange -ay --devices "$pv" "$volume_group"
+    echo "fixture-lvm: activation returned"
+    for volume in first second; do
+        echo "fixture-lvm: mounting $volume"
+        mount "/dev/$volume_group/$volume" "/$volume"
+        echo "fixture-lvm: mounted $volume"
+    done
+fi
+unmount_extra() {
+    [ -z "${data_mount-}" ] || umount "$data_mount"
+    if [ -n "${volume_group-}" ]; then
+        echo "fixture-lvm: unmounting first and second"
+        umount /first /second
+        echo "fixture-lvm: deactivating $volume_group"
+        vgchange -an --devices /dev/disk/by-id/virtio-repart-data-part1 "$volume_group"
+        echo "fixture-lvm: deactivated $volume_group"
+    fi
+}
+close_production() {
+    unmount_extra
+    [ ! -d /sys/firmware/efi/efivars ] || umount /boot/efi
+    [ -e /etc/repart/integrated-boot ] || umount /boot
+    mount -o remount,ro /
+}
+if [ -d /sys/firmware/efi/efivars ]; then
+    modprobe efivarfs
+    mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+    mount /dev/disk/by-uuid/6B11-1138 /boot/efi
+fi
+if [ -e /etc/repart/ima-measurement ]; then
+    mount -t securityfs securityfs /sys/kernel/security
+    if [ -e /etc/repart/ima-appraisal ]; then
+        keyctl list %:.machine | busybox grep -q 'Repart lab IMA CA'
+        keyctl padd asymmetric '' %:.ima < /etc/repart/ima-signing.der
+        keyctl padd asymmetric '' %:.evm < /etc/repart/ima-signing.der
+        # Enable portable signature appraisal and lock EVM's setup state.
+        printf '0x80000002\n' > /sys/kernel/security/evm
+        [ "$(busybox cat /sys/kernel/security/evm)" = 2 ]
+        printf '/etc/repart/ima-policy\n' > /sys/kernel/security/ima/policy
+        for denied in /data/ima-unsigned /data/evm-mode-changed; do
+            [ -f "$denied" ]
+            if unapproved=$(busybox cat "$denied" 2>&1); then
+                echo "fixture: appraisal unexpectedly allowed $denied" >&2
+                exit 1
+            fi
+            case "$unapproved" in
+                *'Permission denied'*) ;;
+                *) echo "$unapproved" >&2; exit 1 ;;
+            esac
+        done
+        checksum=$(busybox sha256sum /data/proof.bin)
+        printf 'fixture: integrity appraisal allowed %s and denied unsigned content and changed signed metadata\n' "$checksum"
+    fi
+    busybox grep -q '^measure ' /sys/kernel/security/ima/policy
+    busybox grep -q 'ima-ng ' /sys/kernel/security/ima/ascii_runtime_measurements
+    checksum=$(busybox sha256sum /sys/kernel/security/ima/policy)
+    printf 'fixture: measured IMA policy %s\n' "${checksum%% *}"
+fi
+plan=/etc/repart/plan.json
+if [ ! -s "$plan" ]; then
+    mount /dev/disk/by-uuid/7E10-22AA /media
+    plan=/media/plan.json
+fi
+repart=/usr/lib/repart/repart.py
+bootstrap=/usr/lib/repart/bootstrap.py
+workload=/usr/local/libexec/repart-postgres
+if [ ! -s "$plan" ]; then
+    profile_directory=
+    qualification_key=/etc/repart/fixture-bios-qualification.key
+    if [ -s "$qualification_key" ]; then
+        fingerprint=/run/qemu-bios-fingerprint.json
+        profile_directory=/etc/repart/bios-qualifications
+        profile=$profile_directory/qemu-bios-test.json
+        signature=$profile_directory/qemu-bios-test.sig
+        mkdir -m 0700 -p "$profile_directory"
+        python3 /usr/lib/repart/bios_platform.py observe /dev/disk/by-id/virtio-repart-target > "$fingerprint"
+        python3 - "$fingerprint" "$profile" <<'PY'
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+fingerprint_path, profile_path = map(Path, sys.argv[1:])
+summary = ("Disposable QEMU/KVM virtio disk profile. Process termination and "
+           "transaction replay are exercised in the emulator fixtures. This "
+           "profile does not qualify physical storage hardware.")
+profile = {
+    "version": 1,
+    "id": "qemu-bios-test",
+    "scope": "emulator",
+    "fingerprint": json.loads(fingerprint_path.read_bytes()),
+    "write_contract": {"atomic_power_loss_bytes": 512, "flush_durable": True},
+    "evidence": {"sha256": hashlib.sha256(summary.encode()).hexdigest(), "summary": summary},
+}
+profile_path.write_bytes((json.dumps(
+    profile, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+) + "\n").encode())
+PY
+        openssl dgst -sha256 -sign "$qualification_key" -out /run/qemu-bios-qualification.raw "$profile"
+        base64 -w0 /run/qemu-bios-qualification.raw > "$signature"
+        chmod 0600 "$signature"
+        rm -f "$qualification_key" /run/qemu-bios-fingerprint.json /run/qemu-bios-qualification.raw
+        echo 'fixture: BIOS write qualification is limited to this QEMU/KVM disk profile'
+    fi
+    python3 "$repart" plan /etc/repart/recipe.yaml "$plan"
+    if [ -n "$profile_directory" ]; then
+        rm -rf "$profile_directory"
+        rm -f /etc/repart/bios-qualification-ca.pem
+    fi
+    umount /media
+    close_production
+    echo 'fixture: PLAN GENERATED'
+    sync
+    busybox poweroff -f
+fi
+if [ ! -e /etc/repart/installed ]; then
+    if [ -x "$workload" ]; then
+        "$workload" cycle 3
+    fi
+    tx=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["transaction"])' "$plan")
+    if [ ! -s /media/activation.sha256 ]; then
+        echo 'fixture: missing published activation approval on the control media' >&2
+        exit 1
+    fi
+    read -r approval < /media/activation.sha256
+    case $approval in
+        ''|*[!0-9a-f]*) echo 'fixture: malformed published activation approval' >&2; exit 1 ;;
+    esac
+    [ "${#approval}" -eq 64 ] || {
+        echo 'fixture: published activation approval is not a SHA-256 digest' >&2
+        exit 1
+    }
+    source=/media/repart/$tx
+    if [ -e /etc/repart/image-on-original-esp ]; then
+        source=/boot/efi/repart/$tx
+    fi
+    if [ -d /sys/firmware/efi/efivars ]; then
+        if [ -e /etc/repart/secure-boot ]; then
+            python3 "$bootstrap" install "$plan" --images "$source" --approve "$approval" \
+                --sign-cert /media/DB.crt
+        else
+            python3 "$bootstrap" install "$plan" --images "$source" --approve "$approval"
+        fi
+    else
+        python3 "$bootstrap" install "$plan" --images "$source" --approve "$approval"
+    fi
+    busybox cp "$plan" /etc/repart/plan.json
+    printf 'staged\n' > /etc/repart/installed
+    umount /media
+    close_production
+    echo 'fixture: ACTIVATED AND REBOOTING'
+    sync
+    busybox reboot -f
+fi
+status=$(python3 "$repart" status "$plan")
+if [ -b /dev/disk/by-id/virtio-repart-fixture-stall ]; then
+    case "$status" in
+        *'"phase": "candidate"'*) ;;
+        *) echo "$status"; exit 1 ;;
+    esac
+    echo 'fixture: CANDIDATE STALLED BEFORE ADMISSION'
+    while :; do sleep 30; done
+fi
+cleaned=false
+case "$status" in
+    *'"status": "complete"'*) cleaned=true ;;
+    *'"candidate"'*|*'"complete"'*) ;;
+    *'"aborted"'*|*'"scheduled"'*|*'"backed-up"'*) echo 'fixture: ORIGINAL PRODUCTION FALLBACK' ;;
+    *) echo "$status"; exit 1 ;;
+esac
+python3 - <<'PY'
+import hashlib
+import json
+import os
+from pathlib import Path
+
+data = json.loads(Path("/etc/repart/files.json").read_text())
+for file, expected in data.items():
+    path = Path(file)
+    with path.open("rb") as stream:
+        assert hashlib.file_digest(stream, "sha256").hexdigest() == expected
+assert Path("/srv/proof.bin").samefile("/srv/proof-link.bin")
+assert Path("/srv/proof-symlink.bin").readlink() == Path("proof.bin")
+assert os.getxattr("/srv/proof.bin", "user.repart") == b"archive-integrity"
+assert Path("/srv/sparse.bin").stat().st_blocks < 65536
+PY
+if [ "$cleaned" = true ]; then
+    if [ -x "$workload" ]; then
+        "$workload" verify
+        "$workload" stop
+    fi
+else
+    python3 "$bootstrap" finish "$plan"
+    if [ -x "$workload" ]; then
+        "$workload" verify
+        "$workload" cycle 3
+    fi
+    python3 "$repart" status "$plan"
+    python3 "$bootstrap" cleanup "$plan" --confirm-healthy
+fi
+if [ -e /etc/repart/release-donor ]; then
+    case "$status" in
+        *'"donor_released": true'*) ;;
+        *)
+            if [ -e /etc/repart/fixture-smb-release ]; then
+                if ! modprobe -n cifs; then
+                    echo 'fixture: production root cannot resolve the stock CIFS module or dependency tree' >&2
+                    exit 1
+                fi
+                if ! modprobe cifs; then
+                    echo 'fixture: production kernel could not load its stock CIFS module' >&2
+                    exit 1
+                fi
+                echo 'fixture: stock CIFS module loaded for donor release'
+                ip link set eth0 up
+                busybox udhcpc -n -q -t 8 -T 2 -i eth0 -s /usr/lib/repart/dhcp
+                address=$(ip -4 -o address show dev eth0 | busybox awk '{ print $4; exit }')
+                [ "${address%%/*}" = 10.0.2.15 ] || {
+                    echo "fixture: SMB release DHCP returned unexpected address $address" >&2
+                    exit 1
+                }
+                printf 'fixture: SMB release DHCP address %s\n' "$address"
+            fi
+            python3 "$bootstrap" release-donor "$plan" --confirm-healthy
+            ;;
+    esac
+fi
+PYTHONPATH=/usr/lib/repart python3 - "$plan" <<'PY'
+import re
+import sys
+
+from bootstrap import original_efi_order, require_efi_handoff
+from repart import _free_extents, capture, disk_path, geometry, load_plan, partition_nodes, require, signatures
+
+plan = load_plan(sys.argv[1])
+handoff = plan["boot"].get("handoff")
+if handoff:
+    disk = disk_path(plan["target"])
+    table = geometry(disk)
+    require(table == plan["after"], "final GPT differs from the exact approved layout")
+    require(not any(entry["number"] == handoff["number"] for entry in table["partitions"]),
+            "temporary recovery ESP GPT entry remains after cleanup")
+    start, end = handoff["start"], handoff["start"] + handoff["size"]
+    deferred = handoff.get("deferred_partitions", [])
+    if deferred:
+        owners = sorted(entry["number"] for entry in table["partitions"]
+                        if start < entry["start"] + entry["size"] and entry["start"] < end)
+        require(owners == sorted(deferred), "the approved filesystems did not reclaim the temporary ESP extent")
+    else:
+        require(any(low <= start and end <= high for low, high in _free_extents(table)),
+                "temporary recovery ESP extent was not returned to free space")
+    esp = partition_nodes(disk)[plan["boot"]["esp"]]
+    identity = signatures(esp)
+    require(identity.get("TYPE") == "vfat" and identity.get("UUID") == plan["boot"]["uuid"],
+            "restored original ESP filesystem identity changed")
+    original_esp = next(entry for entry in plan["filesystems"].values()
+                        if entry["member"] == 0 and entry["partition"] == plan["boot"]["esp"])
+    require(identity.get("VERSION") == original_esp["version"], "restored original ESP FAT type changed")
+    match = re.search(r"^BootOrder: ([0-9A-Fa-f,]+)$", capture("efibootmgr"), re.MULTILINE)
+    expected = original_efi_order(plan["boot"])
+    require(match and match[1] == expected, "final EFI BootOrder differs from the saved production order")
+    require_efi_handoff(plan)
+    print(f"fixture: same-disk handoff verified BootOrder={expected} ESP_UUID={identity['UUID']} "
+          f"helper=removed version={identity['VERSION']}")
+PY
+python3 "$repart" status "$plan"
+close_production
+echo 'fixture: VERIFIED PRODUCTION'
+sync
+busybox poweroff -f

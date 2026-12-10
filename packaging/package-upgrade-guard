@@ -1,0 +1,121 @@
+#!/bin/sh
+set -eu
+
+export LC_ALL=C
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+run_directory=/run/repart
+lock_file=$run_directory/package.lock
+update_marker=$run_directory/package-update
+claims_directory=/var/lib/repart/claims
+
+fail() {
+    printf 'reparture: %s\n' "$1" >&2
+    exit 1
+}
+
+check_root_directory() {
+    directory=$1
+    [ -d "$directory" ] && [ ! -L "$directory" ] || fail "unsafe directory $directory"
+    [ "$(stat -c %u "$directory")" = 0 ] || fail "$directory is not owned by root"
+    mode=$(stat -c %a "$directory")
+    [ $((0$mode & 022)) -eq 0 ] || fail "$directory is writable by group or other users"
+}
+
+check_root_file() {
+    file=$1
+    [ -f "$file" ] && [ ! -L "$file" ] || fail "unsafe file $file"
+    [ "$(stat -c %u "$file")" = 0 ] || fail "$file is not owned by root"
+    mode=$(stat -c %a "$file")
+    [ "$mode" = 600 ] || fail "$file must have mode 0600"
+}
+
+prepare_run_directory() {
+    if [ -L "$run_directory" ] || { [ -e "$run_directory" ] && [ ! -d "$run_directory" ]; }; then
+        fail "unsafe runtime directory $run_directory"
+    fi
+    if [ ! -d "$run_directory" ]; then
+        mkdir -m 0755 "$run_directory" 2>/dev/null || {
+            [ -d "$run_directory" ] && [ ! -L "$run_directory" ] || fail "cannot create $run_directory"
+        }
+    fi
+    check_root_directory "$run_directory"
+
+    if [ -L "$lock_file" ] || { [ -e "$lock_file" ] && [ ! -f "$lock_file" ]; }; then
+        fail "unsafe package lock file $lock_file"
+    fi
+    if [ ! -e "$lock_file" ]; then
+        (umask 077; : > "$lock_file") || fail "cannot create $lock_file"
+    fi
+    check_root_file "$lock_file"
+}
+
+check_claims() {
+    check_root_directory /var
+    check_root_directory /var/lib
+    if [ -e /var/lib/repart ] || [ -L /var/lib/repart ]; then
+        check_root_directory /var/lib/repart
+    fi
+    if [ -L "$claims_directory" ] || { [ -e "$claims_directory" ] && [ ! -d "$claims_directory" ]; }; then
+        fail "cannot safely inspect active transaction claims"
+    fi
+    [ -e "$claims_directory" ] || return 0
+    check_root_directory "$claims_directory"
+    [ -r "$claims_directory" ] && [ -x "$claims_directory" ] || fail "cannot read active transaction claims"
+
+    for claim in "$claims_directory"/* "$claims_directory"/.[!.]* "$claims_directory"/..?*; do
+        if [ -e "$claim" ] || [ -L "$claim" ]; then
+            fail "an active recovery transaction prevents package changes"
+        fi
+    done
+}
+
+begin_update() {
+    prepare_run_directory
+    exec 9>>"$lock_file"
+    /usr/bin/flock --exclusive --nonblock 9 || fail "another storage operation holds the package lock"
+    check_claims
+
+    if [ -e "$update_marker" ] || [ -L "$update_marker" ]; then
+        fail "a previous package transaction left an incomplete marker. Repair package-manager state first (for a half-configured Debian package, run dpkg --configure -a). If it rolled back, restore package-upgrade-guard, confirm no dpkg, apt, rpm, dnf, or yum transaction is active and no recovery claims exist, then run /usr/lib/repart/package-upgrade-guard end. Reboot alone does not clear the marker"
+    fi
+
+    temporary_marker=$update_marker.$$
+    if [ -e "$temporary_marker" ] || [ -L "$temporary_marker" ]; then
+        fail "temporary package marker already exists"
+    fi
+    (umask 077; set -C; printf '%s\n' reparture-package-update > "$temporary_marker") ||
+        fail "cannot create package update marker"
+    mv -- "$temporary_marker" "$update_marker" || {
+        rm -f -- "$temporary_marker"
+        fail "cannot publish package update marker"
+    }
+}
+
+end_update() {
+    if [ -L "$run_directory" ] || { [ -e "$run_directory" ] && [ ! -d "$run_directory" ]; }; then
+        fail "unsafe runtime directory $run_directory"
+    fi
+    [ -d "$run_directory" ] || return 0
+    if [ ! -e "$update_marker" ] && [ ! -L "$update_marker" ]; then
+        return 0
+    fi
+    check_root_directory "$run_directory"
+    check_root_file "$lock_file"
+
+    exec 9>>"$lock_file"
+    /usr/bin/flock --exclusive --nonblock 9 || fail "another storage operation holds the package lock"
+    if [ ! -e "$update_marker" ] && [ ! -L "$update_marker" ]; then
+        return 0
+    fi
+    check_root_file "$update_marker"
+    check_claims
+    [ "$(cat "$update_marker")" = reparture-package-update ] || fail "package update marker contents are unexpected"
+    rm -- "$update_marker"
+}
+
+case "${1:-}" in
+    begin) begin_update ;;
+    end) end_update ;;
+    *) fail "usage: package-upgrade-guard begin|end" ;;
+esac

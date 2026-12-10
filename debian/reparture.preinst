@@ -1,0 +1,88 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+begin_update() {
+    helper=/usr/lib/repart/package-upgrade-guard
+    if [ -x "$helper" ]; then
+        "$helper" begin
+        return
+    fi
+
+    run_directory=/run/repart
+    lock_file=$run_directory/package.lock
+    marker=$run_directory/package-update
+    claims=/var/lib/repart/claims
+    if [ -L "$run_directory" ] || { [ -e "$run_directory" ] && [ ! -d "$run_directory" ]; }; then
+        echo 'reparture: unsafe runtime directory; refusing package change' >&2
+        exit 1
+    fi
+    if [ ! -d "$run_directory" ]; then
+        mkdir -m 0755 "$run_directory" 2>/dev/null || {
+            [ -d "$run_directory" ] && [ ! -L "$run_directory" ] || exit 1
+        }
+    fi
+    [ "$(stat -c %u "$run_directory")" = 0 ] || exit 1
+    mode=$(stat -c %a "$run_directory")
+    [ $((0$mode & 022)) -eq 0 ] || exit 1
+    if [ -L "$lock_file" ] || { [ -e "$lock_file" ] && [ ! -f "$lock_file" ]; }; then
+        echo 'reparture: unsafe package lock; refusing package change' >&2
+        exit 1
+    fi
+    if [ ! -e "$lock_file" ]; then
+        (umask 077; : > "$lock_file") || exit 1
+    fi
+    [ "$(stat -c %u "$lock_file")" = 0 ] || exit 1
+    [ "$(stat -c %a "$lock_file")" = 600 ] || exit 1
+    exec 9>>"$lock_file"
+    /usr/bin/flock --exclusive --nonblock 9 || {
+        echo 'reparture: another storage operation holds the package lock' >&2
+        exit 1
+    }
+    for parent in /var /var/lib /var/lib/repart; do
+        if [ -e "$parent" ] || [ -L "$parent" ]; then
+            [ -d "$parent" ] && [ ! -L "$parent" ] || exit 1
+            [ "$(stat -c %u "$parent")" = 0 ] || exit 1
+            mode=$(stat -c %a "$parent")
+            [ $((0$mode & 022)) -eq 0 ] || exit 1
+        fi
+    done
+    if [ -L "$claims" ] || { [ -e "$claims" ] && [ ! -d "$claims" ]; }; then
+        echo 'reparture: cannot safely inspect active transaction claims' >&2
+        exit 1
+    fi
+    if [ -e "$claims" ]; then
+        [ "$(stat -c %u "$claims")" = 0 ] || exit 1
+        mode=$(stat -c %a "$claims")
+        [ $((0$mode & 022)) -eq 0 ] || exit 1
+        [ -r "$claims" ] && [ -x "$claims" ] || {
+            echo 'reparture: cannot read active transaction claims' >&2
+            exit 1
+        }
+        for claim in "$claims"/* "$claims"/.[!.]* "$claims"/..?*; do
+            if [ -e "$claim" ] || [ -L "$claim" ]; then
+                echo 'reparture: an active recovery transaction prevents package changes' >&2
+                exit 1
+            fi
+        done
+    fi
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        echo 'reparture: a previous package transaction left an incomplete marker. Repair package-manager state first (for a half-configured Debian package, run dpkg --configure -a). If it rolled back, restore package-upgrade-guard, confirm no dpkg, apt, rpm, dnf, or yum transaction is active and no recovery claims exist, then run /usr/lib/repart/package-upgrade-guard end. Reboot alone does not clear the marker.' >&2
+        exit 1
+    fi
+    temporary_marker=$marker.$$
+    (umask 077; set -C; printf '%s\n' reparture-package-update > "$temporary_marker") || {
+        echo 'reparture: cannot create package update marker' >&2
+        exit 1
+    }
+    mv -- "$temporary_marker" "$marker" || {
+        rm -f -- "$temporary_marker"
+        echo 'reparture: cannot publish package update marker' >&2
+        exit 1
+    }
+}
+
+case "${1:-}" in
+    install|upgrade) begin_update ;;
+    abort-upgrade) : ;;
+esac

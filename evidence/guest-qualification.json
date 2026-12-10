@@ -1,0 +1,27 @@
+{
+  "package_version": "0.1.11-5",
+  "source_generation_sha256": "d3922f77d663ad6ca8b993f5a287121e217b85bf3d03eee3efde38a92f8bba0d",
+  "receipts": {
+    "amazon_linux_2023_split_mount": {
+      "original_sha256": "a2a155408872d05a0927f3067073778b4209c2e1067e7e656cbae5cbd26608b8",
+      "layout": "ext4",
+      "production_kernel": "6.1.190-237.446.amzn2023.x86_64",
+      "donor": "local",
+      "cuts": [],
+      "production_fips": false,
+      "postgresql_rows": 513,
+      "result": "pass"
+    },
+    "oracle_linux_9_8_protected_esp_replay": {
+      "original_sha256": "2ad463d5ff0cac037b5443cfa13474deb1bed82c1d5184987306fed8e611be3d",
+      "emulator_only_cut": true,
+      "deleted_final_boot_entry": "000C",
+      "helper_boot_entry": "000B",
+      "plan_sha256": "cd1492d2f696eff34d3ca1337a86ad866f24ee699110cb8c8687744589dc35dc",
+      "status": "passed",
+      "ordinary_reboot_before_cleanup": true,
+      "cleanup": true,
+      "detached_production_boot": true
+    }
+  }
+}

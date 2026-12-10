@@ -1,0 +1,16 @@
+__pycache__/
+.pytest_cache/
+*.py[cod]
+
+# Keep generated lab output outside the source tree.
+*.log
+*.log.*
+*.serial
+*.raw
+*.qcow2
+*.img
+
+# Native package outputs and temporary staging directories.
+*.deb
+*.rpm
+.reparture-package.*/

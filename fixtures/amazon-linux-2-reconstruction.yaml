@@ -1,0 +1,21 @@
+version: 1
+target: /dev/disk/by-id/virtio-repart-al2-system
+partitions:
+  - number: 1
+    size: 20 GiB
+    filesystem: xfs
+    mountpoint: /
+boot:
+  mode: bios
+  write_qualification: qemu-bios-test
+recovery:
+  source: local
+  uuid: 4B1D-A2B3
+donor:
+  type: local
+  uuid: fcce1db9-5a5e-4e9e-9d1b-2bc28b7d0f01
+production:
+  units:
+    - crond.service
+    - repart-al2-writer.service
+    - repart-al2-writer.timer

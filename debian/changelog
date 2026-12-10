@@ -1,0 +1,95 @@
+reparture (0.1.11-6) unstable; urgency=medium
+
+  * Update release qualification status for the 0.1.11 artifacts.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.11-5) unstable; urgency=medium
+
+  * Handle a missing previous EFI entry while scheduling handoff proof.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.11-4) unstable; urgency=medium
+
+  * Match compiled hwdb property keys exactly during admission.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.11-3) unstable; urgency=medium
+
+  * Verify executable identity for package-owned udev actions.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.11-2) unstable; urgency=medium
+
+  * Recognize Fedora's package-owned kpartx udev action during admission.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.11-1) unstable; urgency=medium
+
+  * Keep direct udev actions behind the production admission fence.
+  * Retry interrupted EFI recovery-proof handoffs safely.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.10-1) unstable; urgency=medium
+
+  * Read effective cloud-init modules when guarding automatic root growth.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.9-1) unstable; urgency=medium
+
+  * Accept the recorded byte-exact admission exemption on instantiated template units.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.8-1) unstable; urgency=medium
+
+  * Accept the transaction-owned growfs template dependency during admission.
+  * Resolve package-owned systemd unit paths on merged-/usr systems.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.7-1) unstable; urgency=medium
+
+  * Qualify Rocky's systemd-gpt-generator root remount drop-in during admission.
+  * Terminate systemctl option parsing before querying the -.mount unit.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.6-1) unstable; urgency=medium
+
+  * Support systemd 253+ generated root growfs units during admission.
+  * Qualify the stock GPT auto-generator remount drop-in during admission.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.5-1) unstable; urgency=medium
+
+  * Replay EFI helper cleanup after the helper partition is reclaimed.
+  * Preserve package update quiescence requirements through production admission.
+
+ -- Reparture Project <root@localhost>  Wed, 2 Dec 2026 00:00:00 +0000
+
+reparture (0.1.4-1) unstable; urgency=medium
+
+  * Verify package ownership and integrity for vendor systemd units used before admission.
+  * Require package-manager and unattended OS updates to remain quiesced through candidate admission.
+
+ -- Reparture Project <root@localhost>  Tue, 1 Dec 2026 00:00:00 +0000
+
+reparture (0.1.3-1) unstable; urgency=medium
+
+  * Prepare the corrected 0.1.3 package generation with the current admission and XFS corrections.
+
+ -- Reparture Project <root@localhost>  Tue, 1 Dec 2026 00:00:00 +0000
+
+reparture (0.1.2-1) unstable; urgency=medium
+
+  * Prepare the integrated 0.1.2 package generation.
+
+ -- Reparture Project <root@localhost>  Tue, 1 Dec 2026 00:00:00 +0000

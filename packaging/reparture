@@ -1,0 +1,162 @@
+#!/bin/sh
+set -eu
+
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+export PYTHONDONTWRITEBYTECODE=1
+
+app=/usr/lib/repart
+version=/usr/share/reparture/VERSION
+
+if [ ! -r "$app/repart.py" ]; then
+    source_app=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+    if [ -r "$source_app/repart.py" ]; then
+        app=$source_app
+        version=$source_app/packaging/VERSION
+    else
+        printf '%s\n' 'reparture: installed application files are missing' >&2
+        exit 1
+    fi
+fi
+
+if [ -r /etc/os-release ]; then
+    . /etc/os-release
+else
+    ID=
+    VERSION_ID=
+fi
+
+case "$ID:${VERSION_ID%%.*}" in
+    rhel:8|ol:8|rocky:8|almalinux:8|centos:8)
+        python=/usr/bin/python3.12
+        ;;
+    *)
+        python=/usr/bin/python3
+        ;;
+esac
+
+if [ ! -x "$python" ]; then
+    if [ "$python" = /usr/bin/python3.12 ]; then
+        printf '%s\n' 'reparture: EL 8.10+ requires the native python3.12 and python3.12-pyyaml AppStream packages' >&2
+    else
+        printf '%s\n' 'reparture: the native /usr/bin/python3 runtime is missing' >&2
+    fi
+    exit 1
+fi
+if ! "$python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 7) else 1)'; then
+    printf '%s\n' 'reparture: Python 3.7 or newer is required; use the native runtime package for this distribution' >&2
+    exit 1
+fi
+export REPARTURE_PYTHON=$python
+
+if [ "$#" -eq 0 ]; then
+    set -- help
+fi
+
+action=$1
+shift
+
+case "$action" in
+    help|-h|--help)
+        cat <<'TEXT'
+Usage:
+  reparture inventory [--json]
+  reparture plan RECIPE [OUTPUT]
+  reparture prepare RECIPE OUTPUT [OPTIONS]
+  reparture apply RECIPE [--prepared-dir DIR] [--approve SHA256] [--reboot] [OPTIONS]
+  reparture show-plan PLAN
+  reparture status [PLAN] [--human]
+  reparture resume [PLAN]
+  reparture cleanup [PLAN] --confirm-healthy
+  reparture early-fallback PLAN
+  reparture network PLAN
+  reparture bootstrap ACTION [ARGUMENT ...]
+  reparture build-native PLAN OUTPUT [--kernel-release RELEASE] [--driver MODULE ...]
+  reparture bios-platform observe DISK
+  reparture build-net BUILD_OPTION ...
+  reparture build-efi BUILD_OPTION ...
+  reparture make-image build|bundle OPTION ...
+  reparture lvm ACTION [ARGUMENT ...]
+  reparture version
+
+Build recovery from the target distribution's installed or repository kernel
+with its matching modules. Run bootstrap and reconstruction administration
+commands as root on the selected production host.
+
+Prepare builds a new immutable recovery generation and prints its approval
+SHA-256. Apply requires that exact digest before installing the recovery path.
+It never prompts and only reboots when --reboot is supplied.
+TEXT
+        ;;
+    version)
+        if [ -r "$version" ]; then
+            cat "$version"
+        else
+            printf '%s\n' 'reparture: version metadata is missing' >&2
+            exit 1
+        fi
+        ;;
+    inventory)
+        exec "$python" "$app/repart.py" inventory "$@"
+        ;;
+    prepare|apply)
+        exec "$python" "$app/prepare.py" "$action" "$@"
+        ;;
+    status|resume|cleanup)
+        exec "$python" "$app/prepare.py" "$action" "$@"
+        ;;
+    plan)
+        if [ "$#" -eq 1 ] && { [ "$1" = "-h" ] || [ "$1" = "--help" ]; }; then
+            cat <<'TEXT'
+Usage: reparture plan RECIPE [OUTPUT]
+
+Compile a YAML layout on the current host. If OUTPUT is omitted, write
+RECIPE with the final extension replaced by .plan.json. Existing default
+output files are never overwritten.
+TEXT
+            exit 0
+        fi
+        if [ "$#" -eq 1 ] && [ "$1" != "-h" ] && [ "$1" != "--help" ]; then
+            recipe=$1
+            output=${recipe%.*}.plan.json
+            if [ -e "$output" ] || [ -L "$output" ]; then
+                printf 'reparture: refusing to overwrite existing plan output %s\n' "$output" >&2
+                exit 1
+            fi
+            set -- "$recipe" "$output"
+        fi
+        exec "$python" "$app/repart.py" plan "$@"
+        ;;
+    show-plan|early-fallback|network)
+        exec "$python" "$app/repart.py" "$action" "$@"
+        ;;
+    bootstrap)
+        if [ "$#" -eq 0 ]; then
+            printf '%s\n' 'reparture: bootstrap requires an action' >&2
+            exit 2
+        fi
+        exec "$python" "$app/bootstrap.py" "$@"
+        ;;
+    build-native)
+        exec "$python" "$app/native_image.py" "$@"
+        ;;
+    bios-platform)
+        exec "$python" "$app/bios_platform.py" "$@"
+        ;;
+    build-net)
+        exec "$python" "$app/build-net.py" "$@"
+        ;;
+    build-efi)
+        exec "$app/build-efi.sh" "$@"
+        ;;
+    make-image)
+        exec "$app/make-image.sh" "$@"
+        ;;
+    lvm)
+        exec "$python" "$app/lvm.py" "$@"
+        ;;
+    *)
+        printf 'reparture: unknown action %s\nRun reparture help for commands.\n' "$action" >&2
+        exit 2
+        ;;
+esac

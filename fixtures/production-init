@@ -1,0 +1,48 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C PYTHONDONTWRITEBYTECODE=1
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs tmpfs /run
+mkdir -p /dev/pts /run/udev
+mount -t devpts devpts /dev/pts
+modprobe -a xfs ext4 vfat nls_cp437 nls_iso8859-1 dm_mod
+/usr/lib/systemd/systemd-udevd --daemon
+udevadm trigger --action=add
+udevadm settle --timeout=35
+mkdir -p /newroot
+mount /dev/disk/by-uuid/7904e38d-a246-480b-b9a1-1b58bb0c0a30 /newroot
+usb_recovery_present=false
+for attribute in /sys/bus/usb/devices/*/serial; do
+    if [ -r "$attribute" ] && IFS= read -r serial < "$attribute" && [ "$serial" = repart-media ]; then
+        usb_recovery_present=true
+        break
+    fi
+done
+if [ "$usb_recovery_present" = true ]; then
+    echo 'fixture: waiting for USB recovery media before stopping udev'
+    udevadm trigger --action=add --subsystem-match=block
+    udevadm settle --timeout=5 || true
+    attempts=0
+    while [ ! -b /dev/disk/by-uuid/7E10-22AA ]; do
+        if [ "$attempts" -ge 50 ]; then
+            echo 'fixture: USB recovery device is present, but UUID 7E10-22AA did not appear' >&2
+            exit 1
+        fi
+        sleep 0.1
+        attempts=$((attempts + 1))
+    done
+    echo 'fixture: USB recovery media is ready'
+else
+    echo 'fixture: USB recovery device is detached; skipping USB recovery wait'
+fi
+echo 'fixture: stopping initramfs udev before switching roots'
+udevadm settle --timeout=35
+udevadm control --exit
+echo 'fixture: initramfs udev stopped'
+for path in /proc /sys /dev /run; do
+    mount --move "$path" "/newroot$path"
+done
+exec busybox switch_root /newroot /lab-init

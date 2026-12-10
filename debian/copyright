@@ -1,0 +1,24 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: reparture
+Comment: Runtime dependencies are provided by the target distribution.
+ Their license notices remain with those packages.
+
+Files: *
+Copyright: 2026 Wesley Atwell
+License: GPL-2.0-only
+
+Files: selector-efi.c
+Copyright: 2026 Wesley Atwell
+License: GPL-2.0-only
+Comment: The SHA-256 routine is adapted from Brad Conte's public-domain code
+ at https://github.com/B-Con/crypto-algorithms.
+
+Files: LICENSE
+Copyright: 1989, 1991 Free Software Foundation, Inc.
+License: GPL-2-license-document
+ Everyone is permitted to copy and distribute verbatim copies
+ of this license document, but changing it is not allowed.
+
+License: GPL-2.0-only
+ The complete license text is in LICENSE and in /usr/share/common-licenses/GPL-2
+ on Debian systems.
