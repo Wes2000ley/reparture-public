@@ -705,6 +705,8 @@ class S3ArchiveStore(_ArchivePartStore):
                 record for record in records
                 if record["key"][len(self.prefix):] in stale
             ])
+            for name in stale:
+                self._forget_object(name)
 
     @contextlib.contextmanager
     def _write_sealed(self, name, sealed):
@@ -818,6 +820,15 @@ class S3ArchiveStore(_ArchivePartStore):
                               if record["key"] != self._key(OWNER)])
         owner = [record for record in records if record["key"] == self._key(OWNER)]
         self._delete_records(owner)
+
+    def _forget_object(self, name):
+        self._version_ids.pop(name, None)
+        self._object_versions.pop(name, None)
+        self._pinned_versions.pop(name, None)
+        self._verified.pop(name, None)
+        self._written.pop(name, None)
+        if self._latest_object_versions is not None:
+            self._latest_object_versions.pop(name, None)
 
     def _delete_records(self, records):
         for start in range(0, len(records), MAX_BATCH_DELETE):
