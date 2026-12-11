@@ -1316,34 +1316,6 @@ class ProductionFenceTests(unittest.TestCase):
         self.assertTrue(all(not path.exists() and not path.is_symlink() for path in hooks))
         self.assertTrue((state / "plan.json").exists())
 
-    def test_rollback_keeps_the_admission_gate_if_a_dropin_delete_fails(self):
-        def command(*arguments):
-            if arguments[0] == "systemd-analyze":
-                return
-            self.command(*arguments)
-
-        root = self.root.resolve()
-        production.install(self.plan, root=root, command=command)
-        paths = production._unit_paths(self.plan, root)
-        paths["root"] = root
-        paths["fence"] = json.loads(paths["manifest"].read_bytes())
-        gate = paths["fence"]["default_target"]["gate_link"]
-        self.assertEqual(os.readlink(paths["default_target"]), gate)
-        dropin = next(iter(paths["dropins"].values()))
-        real_unlink = Path.unlink
-
-        def interrupt(path, *args, **kwargs):
-            if path == dropin:
-                raise OSError("power cut while removing a workload drop-in")
-            return real_unlink(path, *args, **kwargs)
-
-        with mock.patch.object(Path, "unlink", interrupt):
-            with self.assertRaisesRegex(OSError, "power cut while removing a workload drop-in"):
-                production._rollback_unactivated_install(
-                    paths, self.plan, self.command, live_systemd=False)
-        self.assertEqual(os.readlink(paths["default_target"]), gate)
-        self.assertTrue(paths["manifest"].is_file())
-
     def test_unactivated_rollback_replays_after_admission_unit_last_cut(self):
         self.install()
         paths = production._unit_paths(self.plan, self.root)

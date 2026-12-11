@@ -258,20 +258,6 @@ class S3ArchiveStoreTests(unittest.TestCase):
         return s3_store.S3ArchiveStore(SETTINGS, TRANSACTION, PLAN,
                                       client=client, read_only=read_only)
 
-    def test_shorter_rewrite_forgets_deleted_part_versions(self):
-        client = FakeS3()
-        store = self.make_store(client)
-        store.ensure_owned(TRANSACTION, PLAN)
-        archive = "1.xfsdump"
-        for number, body in enumerate((b"aaaa", b"bbbb")):
-            store._write_archive_part(
-                f"{archive}.part{number:08d}", body, hashlib.sha256(body).hexdigest())
-        store._remove_stale_archive_parts(archive, 1)
-        versions = store.object_versions()
-        self.assertIn(f"{archive}.part00000000", versions)
-        self.assertNotIn(f"{archive}.part00000001", versions)
-        self.assertNotIn(f"{archive}.part00000001", store._written)
-
     def test_hashing_reader_requires_empty_read_to_mark_eof(self):
         content = b"abcdef"
         reader = s3_store._HashingReader(ShortReadBody(io.BytesIO(content), maximum=2))

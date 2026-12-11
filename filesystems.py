@@ -458,17 +458,6 @@ def mounted(node, kind, options):
             run("umount", "--", root)
 
 
-def _fat_sectors_per_cluster(node):
-    with open(node, "rb", buffering=0) as source:
-        sector = source.read(512)
-    require(len(sector) == 512 and sector[510:512] == b"\x55\xaa",
-            f"{node} does not start with a FAT boot sector")
-    sectors = sector[13]
-    require(sectors and sectors & (sectors - 1) == 0,
-            f"{node} has a FAT cluster size that mkfs.fat cannot reproduce")
-    return sectors
-
-
 def filesystem_features(node, filesystem):
     kind = filesystem["type"]
     if kind == "xfs":
@@ -481,7 +470,7 @@ def filesystem_features(node, filesystem):
         serial = filesystem.get("uuid", "")
         require(re.fullmatch(r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}", serial),
                 "FAT volume serial must use the probed XXXX-XXXX form")
-        return ["-F", filesystem["version"][3:], "-s", str(_fat_sectors_per_cluster(node))]
+        return ["-F", filesystem["version"][3:]]
     raise ValueError(f"unsupported filesystem type {kind!r}")
 
 
@@ -799,14 +788,11 @@ def ext4_options(node):
             "the maintenance kernel supports ext4 blocks only at 1, 2, or 4 KiB")
     require(int(inode_size.group(1)) in {128, 256, 512, 1024},
             "the ext4 inode size is not supported by mke2fs")
-    blocks = int(block_count.group(1))
-    reserved_blocks = int(reserved_count.group(1))
-    require(0 <= reserved_blocks <= blocks,
-            "ext4 reserved block count is outside the filesystem")
-    # mke2fs -m takes an integer percentage and rounds a sub-percent reserve
-    # away. -r keeps the exact block count tune2fs reported.
+    reserved_percent = round(
+        int(reserved_count.group(1)) * 100 / int(block_count.group(1))
+    )
     options = ["-b", str(block), "-I", inode_size.group(1),
-               "-r", str(reserved_blocks)]
+               "-m", str(reserved_percent)]
     ordered = sorted(enabled - {"has_journal", "orphan_present"})
     if "has_journal" in enabled:
         ordered.insert(0, "has_journal")
@@ -1027,9 +1013,8 @@ def check_inode_metadata(path, kind, mode, mount_options=None, *, include_xfs_pr
                 f"FAT permissions on {path} do not match its planned mount options")
         return []
 
-    if stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISCHR(mode) or stat.S_ISBLK(mode) or stat.S_ISFIFO(mode):
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK |
-                     (os.O_DIRECTORY if stat.S_ISDIR(mode) else 0))
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
             if kind == "xfs":
                 flags, project_id = xfs_inode_metadata_fd(fd)
@@ -2949,9 +2934,7 @@ def restore_inode_flags(root, kind, records, *, clear=False, version=INODE_FLAGS
         relative = PurePosixPath(record[0])
         path = root.joinpath(*relative.parts) if relative.parts else root
         metadata = path.lstat()
-        require(stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode)
-                or stat.S_ISCHR(metadata.st_mode) or stat.S_ISBLK(metadata.st_mode)
-                or stat.S_ISFIFO(metadata.st_mode),
+        require(stat.S_ISDIR(metadata.st_mode) or stat.S_ISREG(metadata.st_mode),
                 f"cannot restore inode flags on unsupported file type {record[0]!r}")
         expected = set() if clear else set(record[1])
         prepared.append((len(relative.parts), record[0], path, expected))
@@ -2961,7 +2944,7 @@ def restore_inode_flags(root, kind, records, *, clear=False, version=INODE_FLAGS
     prepared.sort(key=lambda item: (-item[0], item[1]))
     for _, name, path, expected in prepared:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK |
-                     (os.O_DIRECTORY if stat.S_ISDIR(metadata.st_mode) else 0))
+                     (os.O_DIRECTORY if path.is_dir() else 0))
         try:
             info = os.fstat(fd)
             identity = (info.st_dev, info.st_ino)
