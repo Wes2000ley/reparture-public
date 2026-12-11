@@ -186,8 +186,16 @@ class OldExt4FeatureCompatibilityTest(unittest.TestCase):
     def test_al2_uninit_bg_is_preserved_instead_of_rejected_as_unknown(self):
         with mock.patch.object(filesystems, "capture", return_value=AL2_EXT4_REPORT):
             options = filesystems.ext4_options("/dev/test")
-        self.assertEqual(options[:5], ["-b", "4096", "-I", "256", "-m"])
+        self.assertEqual(options[:6], ["-b", "4096", "-I", "256", "-r", "6553"])
         self.assertIn("uninit_bg", options[-1].split(","))
+
+    def test_subpercent_reserved_blocks_keep_their_exact_count(self):
+        report = AL2_EXT4_REPORT.replace(
+            "Block count:              131072", "Block count:              10000",
+        ).replace("Reserved block count:     6553", "Reserved block count:     50")
+        with mock.patch.object(filesystems, "capture", return_value=report):
+            options = filesystems.ext4_options("/dev/test")
+        self.assertEqual(options[:6], ["-b", "4096", "-I", "256", "-r", "50"])
 
     def test_unknown_ext4_features_remain_rejected(self):
         report = AL2_EXT4_REPORT.replace("uninit_bg", "unknown_feature")

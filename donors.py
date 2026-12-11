@@ -1402,6 +1402,8 @@ class ArchiveStore(_ArchivePartStore):
             self._latest_names.discard(name)
         if self._listed_sizes is not None:
             self._listed_sizes.pop(name, None)
+        self._written.pop(name, None)
+        self._verified.pop(name, None)
 
     def remove_transaction(self, transaction, plan):
         """Remove this transaction's files after the caller approves retention cleanup."""

@@ -77,6 +77,10 @@ def _run_lvm(command, devices, *arguments, read_only=True):
         raise LVMError(f"{executable} failed: {detail}") from exc
     except FileNotFoundError as exc:
         raise LVMError(f"{executable} is not installed") from exc
+    # lvchange and lvresize print a status line, or nothing, on success.
+    # --reportformat json only wraps pvs, vgs, and lvs reports.
+    if command in {"resize", "activate"}:
+        return None
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError as exc:

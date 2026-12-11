@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import tempfile
@@ -1498,6 +1499,29 @@ class RebuildCase(unittest.TestCase):
             with self.subTest(path=relative):
                 self.assertEqual((metadata.st_atime_ns, metadata.st_mtime_ns), timestamps)
         self.unmount(destination_mount)
+
+
+class FilesystemOptionTests(unittest.TestCase):
+    def test_fat_cluster_size_comes_from_the_boot_sector(self):
+        sector = bytearray(512)
+        sector[13] = 1
+        sector[510:512] = b"\x55\xaa"
+        with tempfile.NamedTemporaryFile() as image:
+            image.write(sector)
+            image.flush()
+            options = filesystems.filesystem_features(image.name, {
+                "type": "vfat", "version": "FAT32", "uuid": "1234-ABCD",
+            })
+        self.assertEqual(options, ["-F", "32", "-s", "1"])
+
+    def test_fifo_inode_flags_are_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = Path(directory) / "queue"
+            os.mkfifo(fifo)
+            with mock.patch.object(filesystems, "inode_flags_fd", return_value=["immutable"]) as read:
+                flags = filesystems.check_inode_metadata(fifo, "ext4", stat.S_IFIFO | 0o640)
+        read.assert_called_once()
+        self.assertEqual(flags, ["immutable"])
 
 
 if __name__ == "__main__":

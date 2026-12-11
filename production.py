@@ -3466,10 +3466,13 @@ def _rollback_unactivated_install(paths, plan, command, *, live_systemd):
     default = fence["default_target"]
     current = _read_default_link(paths["default_target"])
     link_relative = "/" + paths["target_link"].relative_to(root).as_posix()
+    # Drop the admission hooks before the default target leaves the gate.
+    # A failure while a drop-in is removed must not leave the next boot on
+    # the original target with part of the fence already gone.
     _remove_fence_files(paths, fence, root, only={link_relative})
+    _remove_fence_files(paths, fence, root, preserve_plan=True)
     if current == default["gate_link"]:
         _restore_default_target(paths, fence, root)
-    _remove_fence_files(paths, fence, root, preserve_plan=True)
     paths["manifest"].unlink()
     _fsync_directory(paths["manifest"].parent)
     _remove_fence_directories(root, fence)
