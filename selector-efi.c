@@ -572,7 +572,8 @@ static int parse_journal_record(const UINT8 *data, enum boot_state *state)
         return 0;
 
     checksum_offset = record_end + 1;
-    if (checksum_offset + checksum_key_size + 65 >= EFI_JOURNAL_BYTES ||
+    /* The checksum newline may be the last byte of the slot. Reject only an overrun. */
+    if (checksum_offset + checksum_key_size + 65 > EFI_JOURNAL_BYTES ||
         !bytes_equal(data + checksum_offset, (const UINT8 *)checksum_key, checksum_key_size))
         return 0;
 
