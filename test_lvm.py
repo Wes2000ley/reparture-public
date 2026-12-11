@@ -96,6 +96,36 @@ class PlannerTests(unittest.TestCase):
         plan = lvm.make_resize_plan(inventory, {"LV-DATA": 64 * 1024 * 1024})
         self.assertTrue(plan["operations"][0]["planned_open"])
 
+    def test_resize_and_activate_accept_plain_success_text(self):
+        with tempfile.NamedTemporaryFile() as device:
+            resolved = str(Path(device.name).resolve())
+
+            def succeed(stdout):
+                def run(args, **kwargs):
+                    self.assertNotIn("--readonly", args)
+                    self.assertIn(resolved, args)
+                    return subprocess.CompletedProcess(args, 0, stdout=stdout, stderr="")
+                return run
+
+            with mock.patch.object(lvm.subprocess, "run", side_effect=succeed(
+                    "  Logical volume vg/lv successfully resized.\n")):
+                self.assertIsNone(lvm._run_lvm(
+                    "resize", [device.name], "--yes", "--extents", "10", "vg/lv",
+                    read_only=False))
+            with mock.patch.object(lvm.subprocess, "run", side_effect=succeed("")):
+                self.assertIsNone(lvm._run_lvm(
+                    "activate", [device.name], "--activate", "n", "vg/lv",
+                    read_only=False))
+
+    def test_report_commands_still_require_json(self):
+        with tempfile.NamedTemporaryFile() as device:
+            def run(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, stdout="not json\n", stderr="")
+
+            with mock.patch.object(lvm.subprocess, "run", side_effect=run):
+                with self.assertRaisesRegex(lvm.LVMError, "invalid JSON"):
+                    lvm._run_lvm("lvs", [device.name], read_only=True)
+
     def test_plan_checksum_detects_edits(self):
         plan = lvm.make_resize_plan(fixture_inventory(), {"LV-DATA": 64 * 1024 * 1024})
         changed = copy.deepcopy(plan)
