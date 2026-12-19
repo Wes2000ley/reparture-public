@@ -186,8 +186,60 @@ class OldExt4FeatureCompatibilityTest(unittest.TestCase):
     def test_al2_uninit_bg_is_preserved_instead_of_rejected_as_unknown(self):
         with mock.patch.object(filesystems, "capture", return_value=AL2_EXT4_REPORT):
             options = filesystems.ext4_options("/dev/test")
-        self.assertEqual(options[:5], ["-b", "4096", "-I", "256", "-m"])
-        self.assertIn("uninit_bg", options[-1].split(","))
+        self.assertEqual(options[:6], ["-b", "4096", "-I", "256", "-m", "0"])
+        self.assertEqual(options[options.index("reserved_blocks") + 1], "6553")
+        self.assertIn("uninit_bg", options[options.index("-O") + 1].split(","))
+
+    def test_subpercent_reserved_blocks_keep_their_exact_count(self):
+        report = AL2_EXT4_REPORT.replace(
+            "Block count:              131072", "Block count:              10000",
+        ).replace("Reserved block count:     6553", "Reserved block count:     50")
+        with mock.patch.object(filesystems, "capture", return_value=report):
+            options = filesystems.ext4_options("/dev/test")
+        self.assertEqual(options[:6], ["-b", "4096", "-I", "256", "-m", "0"])
+        self.assertEqual(options[options.index("reserved_blocks") + 1], "50")
+
+    def test_make_filesystem_applies_reserved_blocks_with_tune2fs(self):
+        options = ["-b", "4096", "-I", "256", "-m", "0", "-O", "none,has_journal",
+                   "reserved_blocks", "50"]
+        calls = []
+
+        def record(*arguments, **_kwargs):
+            calls.append([str(item) for item in arguments])
+            return subprocess.CompletedProcess(list(arguments), 0)
+
+        with mock.patch.object(filesystems, "run", side_effect=record):
+            filesystems.make_filesystem(
+                "/dev/test",
+                {"type": "ext4", "uuid": "12345678-1234-1234-1234-123456789abc",
+                 "label": "root"},
+                options,
+            )
+        mke2fs = next(call for call in calls if call and call[0] == "mke2fs")
+        self.assertNotIn("reserved_blocks", mke2fs)
+        self.assertNotIn("-r", mke2fs)
+        self.assertIn("-m", mke2fs)
+        self.assertEqual(mke2fs[mke2fs.index("-m") + 1], "0")
+        self.assertIn(["tune2fs", "-r", "50", "/dev/test"], calls)
+
+    def test_dry_run_skips_tune2fs_reserved_blocks(self):
+        options = ["-b", "4096", "-I", "256", "-m", "0", "reserved_blocks", "50"]
+        calls = []
+
+        def record(*arguments, **_kwargs):
+            calls.append([str(item) for item in arguments])
+            return subprocess.CompletedProcess(list(arguments), 0)
+
+        with mock.patch.object(filesystems, "run", side_effect=record):
+            filesystems.make_filesystem(
+                "/dev/test",
+                {"type": "ext4", "uuid": "12345678-1234-1234-1234-123456789abc",
+                 "label": "root"},
+                options,
+                dry_run=True,
+            )
+        self.assertTrue(any(call and call[0] == "mke2fs" for call in calls))
+        self.assertFalse(any(call and call[0] == "tune2fs" for call in calls))
 
     def test_unknown_ext4_features_remain_rejected(self):
         report = AL2_EXT4_REPORT.replace("uninit_bg", "unknown_feature")

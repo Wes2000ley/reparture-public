@@ -788,16 +788,37 @@ def ext4_options(node):
             "the maintenance kernel supports ext4 blocks only at 1, 2, or 4 KiB")
     require(int(inode_size.group(1)) in {128, 256, 512, 1024},
             "the ext4 inode size is not supported by mke2fs")
-    reserved_percent = round(
-        int(reserved_count.group(1)) * 100 / int(block_count.group(1))
-    )
-    options = ["-b", str(block), "-I", inode_size.group(1),
-               "-m", str(reserved_percent)]
+    blocks = int(block_count.group(1))
+    reserved_blocks = int(reserved_count.group(1))
+    require(0 <= reserved_blocks <= blocks,
+            "ext4 reserved block count is outside the filesystem")
+    # mke2fs -m is an integer percent and drops sub-percent / off-percent
+    # reserves. Format with -m 0; make_filesystem applies the exact count
+    # with tune2fs -r. Do not pass mke2fs -r (that is the filesystem revision).
+    options = ["-b", str(block), "-I", inode_size.group(1), "-m", "0"]
     ordered = sorted(enabled - {"has_journal", "orphan_present"})
     if "has_journal" in enabled:
         ordered.insert(0, "has_journal")
     options.extend(("-O", "none," + ",".join(ordered)))
+    options.extend(("reserved_blocks", str(reserved_blocks)))
     return options
+
+
+def _split_ext4_reserved_blocks(options):
+    filtered = []
+    reserved_blocks = None
+    index = 0
+    while index < len(options):
+        if options[index] == "reserved_blocks" and index + 1 < len(options):
+            value = options[index + 1]
+            require(re.fullmatch(r"0|[1-9][0-9]*", value),
+                    "ext4 reserved block count is invalid")
+            reserved_blocks = int(value)
+            index += 2
+            continue
+        filtered.append(options[index])
+        index += 1
+    return filtered, reserved_blocks
 
 
 def source_identity(filesystem):
@@ -2125,17 +2146,19 @@ def qualify_restore_capacity(store, number, filesystem, entry, capacity, scratch
 
 def make_filesystem(node, filesystem, options, dry_run=False):
     kind, serial, label = source_identity(filesystem)
+    reserved_blocks = None
     if kind == "xfs":
         command = ["mkfs.xfs", "-q", "-f", "-m", f"uuid={serial}", "-L", label]
         if dry_run:
             command.append("-N")
         command.extend((*options, node))
     elif kind == "ext4":
+        format_options, reserved_blocks = _split_ext4_reserved_blocks(options)
         command = ["mke2fs", "-q", "-F", "-t", "ext4", "-U", serial,
                    "-L", label]
         if dry_run:
             command.append("-n")
-        command.extend((*options, node))
+        command.extend((*format_options, node))
     else:
         command = ["mkfs.fat", "-i", serial.replace("-", "")]
         if label:
@@ -2144,6 +2167,8 @@ def make_filesystem(node, filesystem, options, dry_run=False):
     run(*command)
     if kind == "vfat" and not dry_run and label:
         run("fatlabel", node, label)
+    if kind == "ext4" and reserved_blocks is not None and not dry_run:
+        run("tune2fs", "-r", str(reserved_blocks), node)
 
 
 def verify_identity(node, filesystem):
