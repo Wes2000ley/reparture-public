@@ -1073,6 +1073,8 @@ static EFI_STATUS restore_original_boot_order(void)
     static CHAR16 name[] = L"BootOrder";
     static CHAR16 bootnext_name[] = L"BootNext";
     BOOLEAN order_matches = FALSE;
+    BOOLEAN bootnext_ready = FALSE;
+    BOOLEAN order_changed = FALSE;
 
     status = parse_saved_boot_options(saved, &saved_count, &original_index);
     if (EFI_ERROR(status))
@@ -1125,35 +1127,53 @@ static EFI_STATUS restore_original_boot_order(void)
     status = uefi_call_wrapper(RT->GetVariable, 5, bootnext_name, &global_variable_guid,
                                &bootnext_attributes, &bootnext_size, &current_bootnext);
     if (status == EFI_NOT_FOUND) {
-        status = uefi_call_wrapper(RT->SetVariable, 5, bootnext_name, &global_variable_guid,
-                                   EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
-                                   EFI_VARIABLE_RUNTIME_ACCESS, sizeof(original_live), &original_live);
-        if (EFI_ERROR(status))
-            return status;
-        bootnext_size = sizeof(current_bootnext);
-        status = uefi_call_wrapper(RT->GetVariable, 5, bootnext_name, &global_variable_guid,
-                                   &bootnext_attributes, &bootnext_size, &current_bootnext);
-        if (EFI_ERROR(status) || bootnext_size != sizeof(original_live) || current_bootnext != original_live)
-            return EFI_ERROR(status) ? status : EFI_DEVICE_ERROR;
+        bootnext_ready = FALSE;
     } else if (EFI_ERROR(status)) {
         return status;
     } else if (bootnext_size != sizeof(original_live) || current_bootnext != original_live) {
         Print(L"repart: unrelated BootNext is pending; keeping recovery selected.\r\n");
         return EFI_ACCESS_DENIED;
+    } else {
+        bootnext_ready = TRUE;
     }
 
+    /*
+     * Publish BootOrder before BootNext. A failed order write must not leave
+     * BootNext armed, or the next reset boots production once and skips the
+     * selector that still has to finish the order update.
+     */
     if (!order_matches) {
         status = uefi_call_wrapper(RT->SetVariable, 5, name, &global_variable_guid,
                                    EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
                                    EFI_VARIABLE_RUNTIME_ACCESS, expected_count * sizeof(UINT16), expected);
         if (EFI_ERROR(status))
             return status;
+        order_changed = TRUE;
         current_size = sizeof(current);
         status = uefi_call_wrapper(RT->GetVariable, 5, name, &global_variable_guid, &attributes,
                                    &current_size, current);
         if (EFI_ERROR(status) || current_size != expected_count * sizeof(UINT16) ||
             !bytes_equal(current, (const UINT8 *)expected, current_size))
             return EFI_ERROR(status) ? status : EFI_DEVICE_ERROR;
+    }
+
+    if (!bootnext_ready) {
+        status = uefi_call_wrapper(RT->SetVariable, 5, bootnext_name, &global_variable_guid,
+                                   EFI_VARIABLE_NON_VOLATILE | EFI_VARIABLE_BOOTSERVICE_ACCESS |
+                                   EFI_VARIABLE_RUNTIME_ACCESS, sizeof(original_live), &original_live);
+        if (EFI_ERROR(status)) {
+            if (order_changed)
+                uefi_call_wrapper(RT->SetVariable, 5, bootnext_name, &global_variable_guid, 0, 0, NULL);
+            return status;
+        }
+        bootnext_size = sizeof(current_bootnext);
+        status = uefi_call_wrapper(RT->GetVariable, 5, bootnext_name, &global_variable_guid,
+                                   &bootnext_attributes, &bootnext_size, &current_bootnext);
+        if (EFI_ERROR(status) || bootnext_size != sizeof(original_live) || current_bootnext != original_live) {
+            /* BootNext was written; clear it so a later reset cannot one-shot production. */
+            uefi_call_wrapper(RT->SetVariable, 5, bootnext_name, &global_variable_guid, 0, 0, NULL);
+            return EFI_ERROR(status) ? status : EFI_DEVICE_ERROR;
+        }
     }
     Print(L"repart: verified BootNext Boot%04x and EFI LoadOption-bound BootOrder.\r\n", original_live);
     test_event(L"RepartBootOrderRestored");
