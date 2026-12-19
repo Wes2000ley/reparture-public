@@ -1500,5 +1500,31 @@ class RebuildCase(unittest.TestCase):
         self.unmount(destination_mount)
 
 
+class FilesystemOptionTests(unittest.TestCase):
+    def test_fat_cluster_size_comes_from_the_boot_sector(self):
+        sector = bytearray(512)
+        sector[13] = 4
+        sector[510:512] = b"\x55\xaa"
+        with tempfile.NamedTemporaryFile() as image:
+            image.write(sector)
+            image.flush()
+            options = filesystems.filesystem_features(image.name, {
+                "type": "vfat", "version": "FAT32", "uuid": "1234-ABCD",
+            })
+        self.assertEqual(options, ["-F", "32", "-s", "4"])
+
+    def test_fat_cluster_size_rejects_non_power_of_two(self):
+        sector = bytearray(512)
+        sector[13] = 3
+        sector[510:512] = b"\x55\xaa"
+        with tempfile.NamedTemporaryFile() as image:
+            image.write(sector)
+            image.flush()
+            with self.assertRaisesRegex(ValueError, "cluster size"):
+                filesystems.filesystem_features(image.name, {
+                    "type": "vfat", "version": "FAT16", "uuid": "1234-ABCD",
+                })
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

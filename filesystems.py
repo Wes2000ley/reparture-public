@@ -458,6 +458,18 @@ def mounted(node, kind, options):
             run("umount", "--", root)
 
 
+def _fat_sectors_per_cluster(node):
+    with open(node, "rb", buffering=0) as source:
+        sector = source.read(512)
+    require(len(sector) == 512 and sector[510:512] == b"\x55\xaa",
+            f"{node} does not start with a FAT boot sector")
+    sectors = sector[13]
+    # mkfs.fat -s accepts powers of two from 1 through 128.
+    require(sectors in {1, 2, 4, 8, 16, 32, 64, 128},
+            f"{node} has a FAT cluster size that mkfs.fat cannot reproduce")
+    return sectors
+
+
 def filesystem_features(node, filesystem):
     kind = filesystem["type"]
     if kind == "xfs":
@@ -470,7 +482,7 @@ def filesystem_features(node, filesystem):
         serial = filesystem.get("uuid", "")
         require(re.fullmatch(r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}", serial),
                 "FAT volume serial must use the probed XXXX-XXXX form")
-        return ["-F", filesystem["version"][3:]]
+        return ["-F", filesystem["version"][3:], "-s", str(_fat_sectors_per_cluster(node))]
     raise ValueError(f"unsupported filesystem type {kind!r}")
 
 
